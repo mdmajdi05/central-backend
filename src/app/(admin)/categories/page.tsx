@@ -53,12 +53,20 @@ export default async function CategoriesPage({
             Search, filter, bulk update status, delete, and edit categories.
           </p>
         </div>
-        <Link
-          href="/import"
-          className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          Import Categories
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/admin/categories/export"
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+          >
+            Export .js
+          </a>
+          <Link
+            href="/import"
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          >
+            Import Categories
+          </Link>
+        </div>
       </div>
 
       <Suspense fallback={null}>
