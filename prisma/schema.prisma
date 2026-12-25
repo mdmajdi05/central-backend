@@ -1,0 +1,220 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Status {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum Entity {
+  PRODUCT
+  CATEGORY
+  BRAND
+}
+
+enum ImportJobStatus {
+  UPLOADED
+  STAGING
+  REVIEW
+  APPLY_QUEUED
+  APPLYING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model Admin {
+  id           String    @id @default(uuid(7))
+  singleton    Boolean   @unique @default(true)
+  email        String    @unique
+  passwordHash String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  sessions     Session[]
+}
+
+model Session {
+  id        String   @id @default(uuid(7))
+  tokenHash String   @unique
+  adminId   String
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+model ApiToken {
+  id              String    @id @default(uuid(7))
+  name            String
+  prefix          String
+  tokenHash       String    @unique
+  rateLimitPerMin Int       @default(120)
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  lastUsedAt      DateTime?
+  createdAt       DateTime  @default(now())
+}
+
+model Brand {
+  id          String     @id @default(uuid(7))
+  name        String
+  slug        String     @unique
+  description String?
+  logoUrl     String?
+  extra       Json?
+  status      Status     @default(ACTIVE)
+  version     Int        @default(1)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  products    Product[]
+  categories  Category[]
+
+  @@index([status, createdAt, id])
+  @@index([updatedAt, id])
+}
+
+model Category {
+  id              String     @id @default(uuid(7))
+  name            String
+  slug            String     @unique
+  description     String?
+  longDescription String?
+  icon            String?
+  image           String?
+  features        String[]   @default([])
+  clients         String[]   @default([])
+  fsc             String?
+  brandId         String?
+  brand           Brand?     @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  partCount       Int?
+  sortOrder       Int        @default(0)
+  industries      Category[] @relation("CategoryIndustries")
+  industryOf      Category[] @relation("CategoryIndustries")
+  products        Product[]
+  extra           Json?
+  status          Status     @default(ACTIVE)
+  version         Int        @default(1)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  @@index([status, createdAt, id])
+  @@index([updatedAt, id])
+}
+
+model Product {
+  id                String    @id @default(uuid(7))
+  partNumber        String    @unique
+  slug              String    @unique
+  shortDescription  String
+  displayTitle      String?
+  description       String?
+  nsn               String?
+  cage              String?
+  fsg               String?
+  fsc               String?
+  type              String?
+  typeSlug          String?
+  condition         String?
+  stockStatus       String?
+  quantityAvailable Int?
+  imageUrl          String?
+  crossReferences   String[]  @default([])
+  tags              String[]  @default([])
+  specifications    Json?
+  extra             Json?
+  brandId           String?
+  brand             Brand?    @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  categoryId        String?
+  category          Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  status            Status    @default(ACTIVE)
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([partNumber])
+  @@index([nsn])
+  @@index([cage])
+  @@index([fsc])
+  @@index([typeSlug])
+  @@index([brandId])
+  @@index([categoryId])
+  @@index([status, createdAt, id])
+  @@index([updatedAt, id])
+}
+
+model ImportJob {
+  id                  String          @id @default(uuid(7))
+  uploadId            String?         @unique
+  entity              Entity
+  fileName            String
+  format              String          @default("json")
+  filePath            String?
+  fileSize            BigInt          @default(0)
+  sha256Expected      String?
+  sha256Actual        String?
+  mode                String
+  createMissingBrands Boolean         @default(false)
+  status              ImportJobStatus @default(UPLOADED)
+  totalRows           Int             @default(0)
+  checkpointRow       Int             @default(0)
+  applyCheckpointRow  Int             @default(0)
+  attempts            Int             @default(0)
+  lastError           String?
+  toInsert            Int             @default(0)
+  toUpdate            Int             @default(0)
+  toSkip              Int             @default(0)
+  toReject            Int             @default(0)
+  created             Int             @default(0)
+  inserted            Int             @default(0)
+  updated             Int             @default(0)
+  skipped             Int             @default(0)
+  failed              Int             @default(0)
+  rejected            Int             @default(0)
+  errors              Json            @default("[]")
+  sampleErrors        Json            @default("[]")
+  warnings            Json            @default("[]")
+  brandsToCreate      Json            @default("[]")
+  cancelRequested     Boolean         @default(false)
+  expiresAt           DateTime?
+  startedAt           DateTime?
+  completedAt         DateTime?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  stagingRows         ImportStaging[]
+
+  @@index([status, createdAt])
+}
+
+model ImportStaging {
+  jobId      String
+  rowNumber  Int
+  matchKey   String?
+  applyOrder Int       @default(0)
+  raw        Json?
+  parsed     Json?
+  action     String?
+  existingId String?
+  error      String?
+  warnings   Json?
+  job        ImportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@id([jobId, rowNumber])
+  @@index([jobId, action, applyOrder, rowNumber])
+  @@index([jobId, matchKey])
+  @@map("import_staging")
+}
+
+model RateLimit {
+  key         String
+  windowStart DateTime @map("window_start")
+  count       Int
+
+  @@id([key, windowStart])
+  @@map("rate_limits")
+}

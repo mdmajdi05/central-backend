@@ -1,0 +1,75 @@
+# Host-database stack: app + worker with PostgreSQL installed on the VPS
+name: catalog
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+x-app-env: &app-env
+  DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+  APP_URL: ${APP_URL:?set APP_URL}
+  SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
+  RATE_LIMIT_DEFAULT_PER_MIN: ${RATE_LIMIT_DEFAULT_PER_MIN:-120}
+  UPLOAD_DIR: /app/uploads
+  BACKUP_DIR: /app/backups
+  IMPORT_MAX_BYTES: ${IMPORT_MAX_BYTES:-1073741824}
+  IMPORT_MAX_XLSX_BYTES: ${IMPORT_MAX_XLSX_BYTES:-10485760}
+  IMPORT_MAX_XLSX_ROWS: ${IMPORT_MAX_XLSX_ROWS:-5000}
+  IMPORT_RETENTION_DAYS: ${IMPORT_RETENTION_DAYS:-7}
+  IMPORT_MIN_DISK_MULTIPLIER: ${IMPORT_MIN_DISK_MULTIPLIER:-5}
+  IMPORT_INCOMPLETE_HOURS: ${IMPORT_INCOMPLETE_HOURS:-24}
+
+services:
+  migrate:
+    build: { context: ., target: tools }
+    image: catalog-tools:local
+    command: npx prisma migrate deploy
+    environment: *app-env
+    network_mode: host
+    restart: "no"
+    logging: *logging
+
+  app:
+    build: { context: ., target: runner }
+    image: catalog-app:local
+    restart: unless-stopped
+    environment: *app-env
+    network_mode: host
+    volumes:
+      - uploads:/app/uploads
+      - backups:/app/backups
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    logging: *logging
+
+  worker:
+    image: catalog-tools:local
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    command: ["./node_modules/.bin/tsx", "scripts/import-worker.ts"]
+    environment: *app-env
+    network_mode: host
+    volumes:
+      - uploads:/app/uploads
+      - backups:/app/backups
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    logging: *logging
+
+  admin:
+    image: catalog-tools:local
+    pull_policy: never
+    profiles: [tools]
+    command: npm run create-admin
+    environment: *app-env
+    network_mode: host
+
+volumes:
+  uploads:
+  backups:

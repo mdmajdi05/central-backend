@@ -1,0 +1,11 @@
+node_modules
+.next
+.env
+backups
+converted
+coverage
+test-results
+playwright-report
+src/generated
+*.log
+tsconfig.tsbuildinfo
