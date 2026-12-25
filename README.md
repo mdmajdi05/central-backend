@@ -2,22 +2,6 @@
 
 A self-hosted catalog for turbine and aerospace parts, built with Next.js. One super-admin manages Products, Categories and Brands. Other applications read them over a token-protected, rate-limited, paginated REST API. It runs with Docker Compose on a Hostinger VPS.
 
-This file is the **build specification**. An AI agent or developer should be able to build the whole application from it.
-
----
-
-## 0. Instructions for the AI agent
-
-- Build in the order given in [section 15](#15-build-plan). Finish and verify each phase before starting the next.
-- **MUST** and **MUST NOT** are hard requirements.
-- Do not add features listed under *Out of scope*.
-- Pin exact dependency versions (`npm install -E`) and commit the lockfile.
-- Check current docs before using a framework API. Do not rely on memory. If `node_modules/next/dist/docs/` exists, read it.
-- Never commit secrets. Never log passwords, session IDs or API tokens.
-- When something is ambiguous, choose the more secure and simpler option, and record it in `DECISIONS.md`.
-- The Docker, Compose, Nginx, Next.js config and script files are provided with this spec. Use them. They have not been run against application code, so fix what fails and record it.
-- A phase is done only when `typecheck`, `lint`, `test` and `build` all pass.
-
 ## 1. Scope
 
 **In scope**
