@@ -10,6 +10,7 @@ import {
 import type { BrandPatchInput } from "@/schemas/brand";
 import type { BulkActionInput } from "@/schemas/common";
 import type { Prisma, Status } from "@/generated/prisma/client";
+import { invalidateEntity, readCache, writeCache } from "@/lib/cache";
 
 const BRAND_SORT_FIELDS = ["createdAt", "name"] as const;
 
@@ -105,6 +106,12 @@ export async function listBrands(params: ListBrandsParams): Promise<{
     { id: sort.direction },
   ];
 
+  const cacheScope = `list:${JSON.stringify(params)}`;
+  if (params.publicOnly) {
+    const cached = await readCache<{ data: PublicBrand[]; pagination: PaginationMeta }>("brands", cacheScope);
+    if (cached) return cached;
+  }
+
   const [total, rows] = await Promise.all([
     db.brand.count({ where }),
     db.brand.findMany({
@@ -120,43 +127,50 @@ export async function listBrands(params: ListBrandsParams): Promise<{
     }),
   ]);
 
-  return {
+  const result = {
     data: params.publicOnly ? rows.map(toPublicBrand) : rows.map(toAdminBrand),
     pagination: buildPaginationMeta(params.page, params.limit, total),
   };
+  if (params.publicOnly) await writeCache("brands", cacheScope, result);
+  return result;
 }
 
 export async function getBrandAdmin(id: string): Promise<AdminBrand> {
+  const cached = await readCache<AdminBrand>("brands", `admin:${id}`);
+  if (cached) return cached;
+
   const row = await db.brand.findUnique({
     where: { id },
     include: {
-      _count: {
-        select: { products: { where: { status: "ACTIVE" } } },
-      },
+      _count: { select: { products: { where: { status: "ACTIVE" } } } },
     },
   });
-  if (!row) {
-    throw new AppError(404, "NOT_FOUND", "Brand not found");
-  }
-  return toAdminBrand(row);
+  if (!row) throw new AppError(404, "NOT_FOUND", "Brand not found");
+
+  const result = toAdminBrand(row);
+  await writeCache("brands", `admin:${id}`, result);
+  return result;
 }
 
 export async function getBrandPublic(idOrSlug: string): Promise<PublicBrand> {
+  const scope = `public:${idOrSlug.toLowerCase()}`;
+  const cached = await readCache<PublicBrand>("brands", scope);
+  if (cached) return cached;
+
   const row = await db.brand.findFirst({
     where: {
       status: "ACTIVE",
       OR: [{ id: idOrSlug }, { slug: idOrSlug.toLowerCase() }],
     },
     include: {
-      _count: {
-        select: { products: { where: { status: "ACTIVE" } } },
-      },
+      _count: { select: { products: { where: { status: "ACTIVE" } } } },
     },
   });
-  if (!row) {
-    throw new AppError(404, "NOT_FOUND", "Brand not found");
-  }
-  return toPublicBrand(row);
+  if (!row) throw new AppError(404, "NOT_FOUND", "Brand not found");
+
+  const result = toPublicBrand(row);
+  await writeCache("brands", scope, result);
+  return result;
 }
 
 export async function updateBrand(
@@ -165,7 +179,7 @@ export async function updateBrand(
 ): Promise<AdminBrand> {
   const { version, ...fields } = input;
 
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     const existing = await tx.brand.findUnique({ where: { id } });
     if (!existing) {
       throw new AppError(404, "NOT_FOUND", "Brand not found");
@@ -255,10 +269,13 @@ export async function updateBrand(
 
     return toAdminBrand(fresh);
   });
+  await invalidateEntity("brands");
+  await invalidateEntity("products");
+  return result;
 }
 
 export async function bulkBrands(input: BulkActionInput): Promise<{ affected: number }> {
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     if (input.action === "setStatus") {
       const res = await tx.brand.updateMany({
         where: { id: { in: input.ids } },
@@ -267,7 +284,6 @@ export async function bulkBrands(input: BulkActionInput): Promise<{ affected: nu
       return { affected: res.count };
     }
 
-    // Unlink products and categories before deleting brands
     await tx.product.updateMany({
       where: { brandId: { in: input.ids } },
       data: { brandId: null, updatedAt: new Date() },
@@ -281,6 +297,10 @@ export async function bulkBrands(input: BulkActionInput): Promise<{ affected: nu
     });
     return { affected: res.count };
   });
+  await invalidateEntity("brands");
+  await invalidateEntity("categories");
+  await invalidateEntity("products");
+  return result;
 }
 
 export async function getBrandChanges(
@@ -300,11 +320,11 @@ export async function getBrandChanges(
     updatedAt: { lt: safeCutoff },
     ...(cursor
       ? {
-          OR: [
-            { updatedAt: { gt: cursor.updatedAt } },
-            { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
-          ],
-        }
+        OR: [
+          { updatedAt: { gt: cursor.updatedAt } },
+          { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
+        ],
+      }
       : {}),
   };
 
@@ -330,10 +350,10 @@ export async function getBrandChanges(
     row.status === "ACTIVE"
       ? toPublicBrand(row)
       : {
-          id: row.id,
-          status: row.status,
-          updatedAt: row.updatedAt.toISOString(),
-        }
+        id: row.id,
+        status: row.status,
+        updatedAt: row.updatedAt.toISOString(),
+      }
   );
 
   return { data, nextCursor, hasMore };

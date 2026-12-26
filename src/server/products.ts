@@ -13,6 +13,7 @@ import {
 } from "@/schemas/product";
 import type { BulkActionInput } from "@/schemas/common";
 import { Prisma, type Status } from "@/generated/prisma/client";
+import { invalidateEntity, readCache, writeCache } from "@/lib/cache";
 
 const PRODUCT_SORT_FIELDS = ["createdAt", "shortDescription"] as const;
 
@@ -222,6 +223,12 @@ export async function listProducts(params: ListProductsParams): Promise<{
     { id: sort.direction },
   ];
 
+  const cacheScope = `list:${JSON.stringify(params)}`;
+  if (params.publicOnly) {
+    const cached = await readCache<{ data: PublicProduct[]; pagination: PaginationMeta }>("products", cacheScope);
+    if (cached) return cached;
+  }
+
   const [total, rows] = await Promise.all([
     db.product.count({ where }),
     db.product.findMany({
@@ -233,26 +240,38 @@ export async function listProducts(params: ListProductsParams): Promise<{
     }),
   ]);
 
-  return {
+  const result = {
     data: params.publicOnly
       ? rows.map(toPublicProduct)
       : rows.map(toAdminProduct),
     pagination: buildPaginationMeta(params.page, params.limit, total),
   };
+  if (params.publicOnly) {
+    await writeCache("products", cacheScope, result);
+  }
+  return result;
 }
 
 export async function getProductAdmin(id: string): Promise<AdminProduct> {
+  const cached = await readCache<AdminProduct>("products", `admin:${id}`);
+  if (cached) return cached;
+
   const row = await db.product.findUnique({
     where: { id },
     include: productInclude,
   });
-  if (!row) {
-    throw new AppError(404, "NOT_FOUND", "Product not found");
-  }
-  return toAdminProduct(row);
+  if (!row) throw new AppError(404, "NOT_FOUND", "Product not found");
+
+  const result = toAdminProduct(row);
+  await writeCache("products", `admin:${id}`, result);
+  return result;
 }
 
 export async function getProductPublic(idOrSlug: string): Promise<PublicProduct> {
+  const scope = `public:${idOrSlug.toLowerCase()}`;
+  const cached = await readCache<PublicProduct>("products", scope);
+  if (cached) return cached;
+
   const row = await db.product.findFirst({
     where: {
       status: "ACTIVE",
@@ -260,10 +279,11 @@ export async function getProductPublic(idOrSlug: string): Promise<PublicProduct>
     },
     include: productInclude,
   });
-  if (!row) {
-    throw new AppError(404, "NOT_FOUND", "Product not found");
-  }
-  return toPublicProduct(row);
+  if (!row) throw new AppError(404, "NOT_FOUND", "Product not found");
+
+  const result = toPublicProduct(row);
+  await writeCache("products", scope, result);
+  return result;
 }
 
 export async function updateProduct(
@@ -272,7 +292,7 @@ export async function updateProduct(
 ): Promise<AdminProduct> {
   const { version, specifications, brandId, categoryId, ...fields } = input;
 
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     const existing = await tx.product.findUnique({ where: { id } });
     if (!existing) {
       throw new AppError(404, "NOT_FOUND", "Product not found");
@@ -357,11 +377,11 @@ export async function updateProduct(
       ...fields,
       ...(specifications !== undefined
         ? {
-            specifications:
-              specifications === null
-                ? Prisma.DbNull
-                : (specifications as Prisma.InputJsonValue),
-          }
+          specifications:
+            specifications === null
+              ? Prisma.DbNull
+              : (specifications as Prisma.InputJsonValue),
+        }
         : {}),
       ...(resolvedBrandId !== undefined ? { brandId: resolvedBrandId } : {}),
       ...(resolvedCategoryId !== undefined
@@ -389,6 +409,8 @@ export async function updateProduct(
 
     return toAdminProduct(fresh);
   });
+  await invalidateEntity("products");
+  return result;
 }
 
 export async function bulkProducts(
@@ -399,12 +421,14 @@ export async function bulkProducts(
       where: { id: { in: input.ids } },
       data: { status: input.status, version: { increment: 1 } },
     });
+    await invalidateEntity("products");
     return { affected: res.count };
   }
 
   const res = await db.product.deleteMany({
     where: { id: { in: input.ids } },
   });
+  await invalidateEntity("products");
   return { affected: res.count };
 }
 
@@ -425,11 +449,11 @@ export async function getProductChanges(
     updatedAt: { lt: safeCutoff },
     ...(cursor
       ? {
-          OR: [
-            { updatedAt: { gt: cursor.updatedAt } },
-            { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
-          ],
-        }
+        OR: [
+          { updatedAt: { gt: cursor.updatedAt } },
+          { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
+        ],
+      }
       : {}),
   };
 
@@ -451,10 +475,10 @@ export async function getProductChanges(
     row.status === "ACTIVE"
       ? toPublicProduct(row)
       : {
-          id: row.id,
-          status: row.status,
-          updatedAt: row.updatedAt.toISOString(),
-        }
+        id: row.id,
+        status: row.status,
+        updatedAt: row.updatedAt.toISOString(),
+      }
   );
 
   return { data, nextCursor, hasMore };

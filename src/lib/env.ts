@@ -6,7 +6,7 @@ const TEN_MB = 10_485_760;
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
-  APP_URL: z.string().url("APP_URL must be a valid URL"),
+  APP_URL: z.url("APP_URL must be a valid URL"),
   SESSION_TTL_HOURS: z.coerce.number().int().positive().default(12),
   RATE_LIMIT_DEFAULT_PER_MIN: z.coerce.number().int().positive().default(120),
   UPLOAD_DIR: z.string().min(1).default(path.join(process.cwd(), "uploads")),
@@ -22,6 +22,9 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(8 * 1024 * 1024),
+  REDIS_URL: z.url("REDIS_URL must be a valid URL").optional(),
+  CACHE_WEBHOOK_SECRET: z.string().min(1).optional(),
+  CACHE_WEBHOOK_URL: z.url("CACHE_WEBHOOK_URL must be a valid URL").optional(),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
@@ -47,6 +50,9 @@ export function getEnv(): AppEnv {
     IMPORT_MIN_DISK_MULTIPLIER: process.env.IMPORT_MIN_DISK_MULTIPLIER,
     IMPORT_INCOMPLETE_HOURS: process.env.IMPORT_INCOMPLETE_HOURS,
     IMPORT_CHUNK_BYTES: process.env.IMPORT_CHUNK_BYTES,
+    REDIS_URL: process.env.REDIS_URL,
+    CACHE_WEBHOOK_SECRET: process.env.CACHE_WEBHOOK_SECRET || undefined,
+    CACHE_WEBHOOK_URL: process.env.CACHE_WEBHOOK_URL || undefined,
   });
 
   if (!parsed.success) {

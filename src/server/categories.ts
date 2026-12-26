@@ -10,6 +10,7 @@ import {
 import type { CategoryPatchInput } from "@/schemas/category";
 import type { BulkActionInput } from "@/schemas/common";
 import type { Prisma, Status } from "@/generated/prisma/client";
+import { invalidateEntity, readCache, writeCache } from "@/lib/cache";
 
 const CATEGORY_SORT_FIELDS = ["createdAt", "name", "sortOrder"] as const;
 
@@ -157,6 +158,12 @@ export async function listCategories(params: ListCategoriesParams): Promise<{
     { id: sort.direction },
   ];
 
+  const cacheScope = `list:${JSON.stringify(params)}`;
+  if (params.publicOnly) {
+    const cached = await readCache<{ data: PublicCategory[]; pagination: PaginationMeta }>("categories", cacheScope);
+    if (cached) return cached;
+  }
+
   const [total, rows] = await Promise.all([
     db.category.count({ where }),
     db.category.findMany({
@@ -168,12 +175,14 @@ export async function listCategories(params: ListCategoriesParams): Promise<{
     }),
   ]);
 
-  return {
+  const result = {
     data: params.publicOnly
       ? rows.map(toPublicCategory)
       : rows.map(toAdminCategory),
     pagination: buildPaginationMeta(params.page, params.limit, total),
   };
+  if (params.publicOnly) await writeCache("categories", cacheScope, result);
+  return result;
 }
 
 export async function getCategoryAdmin(id: string): Promise<AdminCategory> {
@@ -190,6 +199,10 @@ export async function getCategoryAdmin(id: string): Promise<AdminCategory> {
 export async function getCategoryPublic(
   idOrSlug: string
 ): Promise<PublicCategory> {
+  const scope = `public:${idOrSlug.toLowerCase()}`;
+  const cached = await readCache<PublicCategory>("categories", scope);
+  if (cached) return cached;
+
   const row = await db.category.findFirst({
     where: {
       status: "ACTIVE",
@@ -197,10 +210,11 @@ export async function getCategoryPublic(
     },
     include: categoryInclude,
   });
-  if (!row) {
-    throw new AppError(404, "NOT_FOUND", "Category not found");
-  }
-  return toPublicCategory(row);
+  if (!row) throw new AppError(404, "NOT_FOUND", "Category not found");
+
+  const result = toPublicCategory(row);
+  await writeCache("categories", scope, result);
+  return result;
 }
 
 export async function updateCategory(
@@ -209,7 +223,7 @@ export async function updateCategory(
 ): Promise<AdminCategory> {
   const { version, industries, brandId, ...fields } = input;
 
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     const existing = await tx.category.findUnique({ where: { id } });
     if (!existing) {
       throw new AppError(404, "NOT_FOUND", "Category not found");
@@ -360,12 +374,15 @@ export async function updateCategory(
 
     return toAdminCategory(fresh);
   });
+  await invalidateEntity("categories");
+  await invalidateEntity("products");
+  return result;
 }
 
 export async function bulkCategories(
   input: BulkActionInput
 ): Promise<{ affected: number }> {
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     if (input.action === "setStatus") {
       const res = await tx.category.updateMany({
         where: { id: { in: input.ids } },
@@ -374,7 +391,6 @@ export async function bulkCategories(
       return { affected: res.count };
     }
 
-    // Unlink products before deleting categories
     await tx.product.updateMany({
       where: { categoryId: { in: input.ids } },
       data: { categoryId: null, updatedAt: new Date() },
@@ -384,6 +400,9 @@ export async function bulkCategories(
     });
     return { affected: res.count };
   });
+  await invalidateEntity("categories");
+  await invalidateEntity("products");
+  return result;
 }
 
 export async function getCategoryChanges(
@@ -403,11 +422,11 @@ export async function getCategoryChanges(
     updatedAt: { lt: safeCutoff },
     ...(cursor
       ? {
-          OR: [
-            { updatedAt: { gt: cursor.updatedAt } },
-            { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
-          ],
-        }
+        OR: [
+          { updatedAt: { gt: cursor.updatedAt } },
+          { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
+        ],
+      }
       : {}),
   };
 
@@ -429,10 +448,10 @@ export async function getCategoryChanges(
     row.status === "ACTIVE"
       ? toPublicCategory(row)
       : {
-          id: row.id,
-          status: row.status,
-          updatedAt: row.updatedAt.toISOString(),
-        }
+        id: row.id,
+        status: row.status,
+        updatedAt: row.updatedAt.toISOString(),
+      }
   );
 
   return { data, nextCursor, hasMore };
