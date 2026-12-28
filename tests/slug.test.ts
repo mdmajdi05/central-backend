@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  categoryNameFromRef,
   isValidId,
   isValidSlug,
   isValidUrlOrSitePath,
@@ -52,5 +53,12 @@ describe("slug utilities", () => {
   it("builds product slugs from brand and part number", () => {
     expect(productSlugFromParts("Various", "HOT-8473F")).toBe("various-hot-8473f");
     expect(productSlugFromParts(null, "HOT-8473F")).toBe("hot-8473f");
+  });
+
+  it("derives readable category names from product references", () => {
+    expect(categoryNameFromRef("hot-stock")).toBe("Hot Stock");
+    expect(categoryNameFromRef("Hydraulic Pumps")).toBe("Hydraulic Pumps");
+    expect(categoryNameFromRef("lm2500")).toBe("Lm2500");
+    expect(categoryNameFromRef("  ")).toBe("");
   });
 });

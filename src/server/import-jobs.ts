@@ -1,4 +1,5 @@
 import type { ImportJob } from "@/generated/prisma/client";
+import { parseCreationMeta } from "@/server/import-meta";
 
 export interface SerializedImportJob {
   id: string;
@@ -11,6 +12,7 @@ export interface SerializedImportJob {
   sha256Actual: string | null;
   mode: string;
   createMissingBrands: boolean;
+  createMissingCategories: boolean;
   status: string;
   totalRows: number;
   checkpointRow: number;
@@ -30,6 +32,7 @@ export interface SerializedImportJob {
   sampleErrors: Array<{ row: number; message: string }>;
   warnings: Array<{ row: number; field?: string; message: string }>;
   brandsToCreate: string[];
+  categoriesToCreate: string[];
   cancelRequested: boolean;
   startedAt: string | null;
   completedAt: string | null;
@@ -39,6 +42,10 @@ export interface SerializedImportJob {
 }
 
 export function serializeImportJob(job: ImportJob): SerializedImportJob {
+  const creation = parseCreationMeta(
+    job.brandsToCreate,
+    job.createMissingBrands
+  );
   return {
     id: job.id,
     uploadId: job.uploadId,
@@ -49,7 +56,8 @@ export function serializeImportJob(job: ImportJob): SerializedImportJob {
     sha256Expected: job.sha256Expected,
     sha256Actual: job.sha256Actual,
     mode: job.mode,
-    createMissingBrands: job.createMissingBrands,
+    createMissingBrands: creation.createMissingBrands,
+    createMissingCategories: creation.createMissingCategories,
     status: job.status,
     totalRows: job.totalRows,
     checkpointRow: job.checkpointRow,
@@ -72,9 +80,8 @@ export function serializeImportJob(job: ImportJob): SerializedImportJob {
     warnings: Array.isArray(job.warnings)
       ? (job.warnings as Array<{ row: number; field?: string; message: string }>)
       : [],
-    brandsToCreate: Array.isArray(job.brandsToCreate)
-      ? (job.brandsToCreate as string[])
-      : [],
+    brandsToCreate: creation.brands,
+    categoriesToCreate: creation.categories,
     cancelRequested: job.cancelRequested,
     startedAt: job.startedAt ? job.startedAt.toISOString() : null,
     completedAt: job.completedAt ? job.completedAt.toISOString() : null,

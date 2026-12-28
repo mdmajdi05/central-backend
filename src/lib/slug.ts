@@ -44,3 +44,23 @@ export function productSlugFromParts(
   const pn = slugify(partNumber);
   return prefix ? `${prefix}-${pn}` : pn;
 }
+
+/**
+ * Derives a readable category name from a reference coming from a product row.
+ * Values that already look like a display name are kept; slug-like values are
+ * converted from "hot-stock" to "Hot Stock".
+ */
+export function categoryNameFromRef(ref: string): string {
+  const trimmed = String(ref ?? "").trim();
+  if (!trimmed) return "";
+  const looksLikeSlug = /^[a-z0-9]+(?:[_-][a-z0-9]+)*$/.test(trimmed);
+  const source = looksLikeSlug ? trimmed.replace(/[_-]+/g, " ") : trimmed;
+  return source
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => {
+      if (/[A-Z]/.test(word.slice(1))) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(" ");
+}

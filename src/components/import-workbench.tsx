@@ -72,7 +72,8 @@ function computeFileSha256InWorker(
 export function ImportWorkbench() {
   const [entity, setEntity] = useState<EntityChoice>("BRAND");
   const [mode, setMode] = useState<"create" | "upsert">("create");
-  const [createMissingBrands, setCreateMissingBrands] = useState(false);
+  const [createMissingBrands, setCreateMissingBrands] = useState(true);
+  const [createMissingCategories, setCreateMissingCategories] = useState(true);
   const [file, setFile] = useState<File | null>(null);
 
   const [hashingPct, setHashingPct] = useState<number | null>(null);
@@ -165,7 +166,12 @@ export function ImportWorkbench() {
         entity,
         format,
         mode,
-        createMissingBrands: String(createMissingBrands),
+        createMissingBrands: String(
+          entity !== "BRAND" && createMissingBrands
+        ),
+        createMissingCategories: String(
+          entity === "PRODUCT" && createMissingCategories
+        ),
         sha256,
       },
       onError: (err) => {
@@ -268,9 +274,10 @@ export function ImportWorkbench() {
           Recommended order: <strong>Brands</strong> →{" "}
           <strong>Categories</strong> → <strong>Products</strong>. Supports{" "}
           <strong>NDJSON, CSV, JSON array up to 1 GB</strong> and{" "}
-          <strong>XLSX up to 10 MB / 5,000 rows</strong>. Uploads use 8 MB
-          resumable chunks; closing this page does not stop background
-          processing.
+          <strong>XLSX up to 10 MB / 5,000 rows</strong>. Product uploads
+          automatically create missing brands and categories by default.
+          Uploads use 8 MB resumable chunks; closing this page does not stop
+          background processing.
         </p>
       </div>
 
@@ -328,19 +335,45 @@ export function ImportWorkbench() {
           ))}
         </div>
 
-        {entity !== "BRAND" && (
-          <label className="flex items-center gap-2 text-sm text-slate-700">
-            <input
-              type="checkbox"
-              checked={createMissingBrands}
-              onChange={(e) => setCreateMissingBrands(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            Automatically create missing brands referenced by{" "}
-            <code className="rounded bg-slate-100 px-1 text-xs">
-              manufacturer
-            </code>
-          </label>
+        {(entity === "PRODUCT" || entity === "CATEGORY") && (
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={createMissingBrands}
+                onChange={(e) => setCreateMissingBrands(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Automatically create missing brands referenced by{" "}
+              <code className="rounded bg-slate-100 px-1 text-xs">
+                manufacturer
+              </code>
+            </label>
+            {entity === "PRODUCT" && (
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={createMissingCategories}
+                  onChange={(e) =>
+                    setCreateMissingCategories(e.target.checked)
+                  }
+                  className="rounded border-slate-300"
+                />
+                Automatically create missing categories referenced by{" "}
+                <code className="rounded bg-slate-100 px-1 text-xs">
+                  categorySlug
+                </code>{" "}
+                /{" "}
+                <code className="rounded bg-slate-100 px-1 text-xs">
+                  category
+                </code>
+              </label>
+            )}
+            <p className="text-xs text-slate-500">
+              Both options are enabled by default for product imports. Missing
+              records are created when the import is applied.
+            </p>
+          </div>
         )}
 
         <div>
@@ -491,6 +524,31 @@ export function ImportWorkbench() {
               {activeJob.status}
             </span>
           </div>
+
+          {(activeJob.brandsToCreate.length > 0 ||
+            activeJob.categoriesToCreate.length > 0) && (
+            <div className="space-y-1.5 rounded-lg border border-sky-200 bg-sky-50 p-4 text-xs text-sky-900">
+              <div className="font-semibold">
+                Records to create automatically on apply
+              </div>
+              {activeJob.brandsToCreate.length > 0 && (
+                <div>
+                  <span className="font-medium">
+                    Brands ({activeJob.brandsToCreate.length}):
+                  </span>{" "}
+                  {activeJob.brandsToCreate.join(", ")}
+                </div>
+              )}
+              {activeJob.categoriesToCreate.length > 0 && (
+                <div>
+                  <span className="font-medium">
+                    Categories ({activeJob.categoriesToCreate.length}):
+                  </span>{" "}
+                  {activeJob.categoriesToCreate.join(", ")}
+                </div>
+              )}
+            </div>
+          )}
 
           {activeJob.status === "REVIEW" && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900">

@@ -7,10 +7,15 @@ import { Prisma, PrismaClient, type ImportJob } from "../src/generated/prisma/cl
 import { getEnv } from "../src/lib/env";
 import { uuidv7 } from "../src/lib/uuid";
 import {
+  categoryNameFromRef,
   normalizeManufacturer,
   productSlugFromParts,
   slugify,
 } from "../src/lib/slug";
+import {
+  buildCreationMeta,
+  parseCreationMeta,
+} from "../src/server/import-meta";
 import { BRAND_KNOWN_FIELDS, brandImportSchema } from "../src/schemas/brand";
 import {
   CATEGORY_KNOWN_FIELDS,
@@ -526,8 +531,13 @@ async function runReview(db: PrismaClient, job: ImportJob) {
     `;
   }
 
-  // Track missing brands if needed for CATEGORY or PRODUCT
+  // Track missing brands/categories if needed for CATEGORY or PRODUCT
+  const creationMeta = parseCreationMeta(
+    job.brandsToCreate,
+    job.createMissingBrands
+  );
   const missingBrands = new Set<string>();
+  const missingCategories = new Map<string, string>();
   if (job.entity === "PRODUCT" || job.entity === "CATEGORY") {
     const existingBrands = await db.brand.findMany({
       select: { id: true, slug: true, name: true },
@@ -539,13 +549,18 @@ async function runReview(db: PrismaClient, job: ImportJob) {
       brandKeys.add(b.name.toLowerCase());
     }
 
-    const catSlugs =
-      job.entity === "PRODUCT"
-        ? new Set(
-            (await db.category.findMany({ select: { id: true, slug: true } }))
-              .flatMap((c) => [c.id, c.slug.toLowerCase()])
-          )
-        : new Set<string>();
+    const categoryKeys = new Set<string>();
+    if (job.entity === "PRODUCT") {
+      const existingCategories = await db.category.findMany({
+        select: { id: true, slug: true, name: true },
+      });
+      for (const c of existingCategories) {
+        categoryKeys.add(c.id);
+        categoryKeys.add(c.id.toLowerCase());
+        categoryKeys.add(c.slug.toLowerCase());
+        categoryKeys.add(c.name.toLowerCase());
+      }
+    }
 
     // Check references in chunks of 1000
     let cursor = 0;
@@ -574,7 +589,7 @@ async function runReview(db: PrismaClient, job: ImportJob) {
             brandKeys.has(maker.toLowerCase()) ||
             brandKeys.has(slugify(maker));
           if (!found) {
-            if (job.createMissingBrands) {
+            if (creationMeta.createMissingBrands) {
               missingBrands.add(maker);
             } else {
               toReject.push({
@@ -588,11 +603,32 @@ async function runReview(db: PrismaClient, job: ImportJob) {
 
         if (job.entity === "PRODUCT") {
           const catRef = String(p.categorySlug ?? p.category ?? "").trim();
-          if (catRef && !catSlugs.has(catRef) && !catSlugs.has(catRef.toLowerCase())) {
-            toReject.push({
-              rowNumber: row.rowNumber,
-              error: `Unknown category "${catRef}"`,
-            });
+          if (catRef) {
+            const catSlug = slugify(catRef);
+            const catFound =
+              categoryKeys.has(catRef) ||
+              categoryKeys.has(catRef.toLowerCase()) ||
+              (catSlug !== "" && categoryKeys.has(catSlug));
+            if (!catFound) {
+              if (!creationMeta.createMissingCategories) {
+                toReject.push({
+                  rowNumber: row.rowNumber,
+                  error: `Unknown category "${catRef}"`,
+                });
+                continue;
+              }
+              if (!catSlug) {
+                toReject.push({
+                  rowNumber: row.rowNumber,
+                  error: `Cannot create category from invalid category reference "${catRef}"`,
+                });
+                continue;
+              }
+              missingCategories.set(
+                catSlug,
+                categoryNameFromRef(catRef) || catRef
+              );
+            }
           }
         }
       }
@@ -680,7 +716,12 @@ async function runReview(db: PrismaClient, job: ImportJob) {
       sampleErrors: sampleErrors as unknown as Prisma.InputJsonValue,
       errors: sampleErrors as unknown as Prisma.InputJsonValue,
       warnings: warnings as unknown as Prisma.InputJsonValue,
-      brandsToCreate: [...missingBrands] as unknown as Prisma.InputJsonValue,
+      brandsToCreate: buildCreationMeta({
+        createMissingBrands: creationMeta.createMissingBrands,
+        createMissingCategories: creationMeta.createMissingCategories,
+        brands: [...missingBrands],
+        categories: [...missingCategories.values()],
+      }) as unknown as Prisma.InputJsonValue,
       attempts: 0,
       lastError: null,
     },
@@ -699,6 +740,10 @@ async function runApply(db: PrismaClient, job: ImportJob) {
     data: { status: "APPLYING", attempts: 0, lastError: null },
   });
 
+  const creationMeta = parseCreationMeta(
+    job.brandsToCreate,
+    job.createMissingBrands
+  );
   let cursor = job.applyCheckpointRow;
   let insertedTotal = job.inserted;
   let updatedTotal = job.updated;
@@ -747,7 +792,7 @@ async function runApply(db: PrismaClient, job: ImportJob) {
             brandCache.set(bSlug, existing.id);
             return existing.id;
           }
-          if (job.createMissingBrands) {
+          if (creationMeta.createMissingBrands) {
             const created = await tx.brand.create({
               data: { id: uuidv7(), name: maker, slug: bSlug, status: "ACTIVE" },
               select: { id: true },
@@ -756,6 +801,54 @@ async function runApply(db: PrismaClient, job: ImportJob) {
             return created.id;
           }
           return undefined;
+        };
+
+        const categoryCache = new Map<string, string>();
+        const getOrCreateCategory = async (
+          rawRef: unknown
+        ): Promise<string | undefined> => {
+          const ref = String(rawRef ?? "").trim();
+          if (!ref) return undefined;
+          const refSlug = slugify(ref);
+          const refName = categoryNameFromRef(ref) || ref;
+          const cacheKey = refSlug || ref.toLowerCase();
+          if (categoryCache.has(cacheKey)) return categoryCache.get(cacheKey)!;
+
+          const categoryOr: Prisma.CategoryWhereInput[] = [
+            { id: ref },
+            { slug: ref.toLowerCase() },
+            { name: { equals: ref, mode: "insensitive" } },
+          ];
+          if (refSlug && refSlug !== ref.toLowerCase()) {
+            categoryOr.push({ slug: refSlug });
+          }
+          if (refName.toLowerCase() !== ref.toLowerCase()) {
+            categoryOr.push({
+              name: { equals: refName, mode: "insensitive" },
+            });
+          }
+          const existing = await tx.category.findFirst({
+            where: { OR: categoryOr },
+            select: { id: true },
+          });
+          if (existing) {
+            categoryCache.set(cacheKey, existing.id);
+            return existing.id;
+          }
+          if (!creationMeta.createMissingCategories || !refSlug) {
+            return undefined;
+          }
+          const created = await tx.category.create({
+            data: {
+              id: uuidv7(),
+              name: refName,
+              slug: refSlug,
+              status: "ACTIVE",
+            },
+            select: { id: true },
+          });
+          categoryCache.set(cacheKey, created.id);
+          return created.id;
         };
 
         for (const row of batch) {
@@ -1019,16 +1112,9 @@ async function runApply(db: PrismaClient, job: ImportJob) {
               const incomingExtra = p._extra ?? null;
               const brandId = await getOrCreateBrand(p.manufacturer);
               const catRef = String(p.categorySlug ?? p.category ?? "").trim();
-              let categoryId: string | undefined = undefined;
-              if (catRef) {
-                const cat = await tx.category.findFirst({
-                  where: {
-                    OR: [{ id: catRef }, { slug: catRef.toLowerCase() }],
-                  },
-                  select: { id: true },
-                });
-                categoryId = cat?.id;
-              }
+              const categoryId = catRef
+                ? await getOrCreateCategory(catRef)
+                : undefined;
 
               if (row.existingId) {
                 const cur = await tx.product.findUnique({

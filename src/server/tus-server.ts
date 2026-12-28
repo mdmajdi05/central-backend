@@ -5,9 +5,20 @@ import { Server as TusServer } from "@tus/server";
 import { FileStore } from "@tus/file-store";
 import { db } from "@/lib/db";
 import { getEnv } from "@/lib/env";
-import type { Entity } from "@/generated/prisma/client";
+import { buildCreationMeta } from "@/server/import-meta";
+import type { Entity, Prisma } from "@/generated/prisma/client";
 
 const ALLOWED_FORMATS = new Set(["ndjson", "csv", "json", "xlsx"]);
+
+function parseBoolMeta(value: unknown, fallback: boolean): boolean {
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true" || normalized === "1") return true;
+    if (normalized === "false" || normalized === "0") return false;
+  }
+  if (typeof value === "boolean") return value;
+  return fallback;
+}
 
 function normalizeFormat(fileName: string, metaFormat?: string | null): string {
   const candidate = (metaFormat ?? "").trim().toLowerCase();
@@ -149,7 +160,12 @@ export function getTusServer(): TusServer {
       const displayFileName = path.basename(String(meta.filename ?? upload.id));
       const format = normalizeFormat(displayFileName, meta.format) || "json";
       const mode = String(meta.mode ?? "create").toLowerCase() === "upsert" ? "upsert" : "create";
-      const createMissingBrands = String(meta.createMissingBrands ?? "false") === "true";
+      const createMissingBrands =
+        entity === "BRAND" ? false : parseBoolMeta(meta.createMissingBrands, true);
+      const createMissingCategories =
+        entity === "PRODUCT"
+          ? parseBoolMeta(meta.createMissingCategories, true)
+          : false;
       const sha256Expected = meta.sha256 ? String(meta.sha256).trim().toLowerCase() : null;
       const storedPath = path.join(env.UPLOAD_DIR, upload.id);
       const expiresAt = new Date(
@@ -170,6 +186,12 @@ export function getTusServer(): TusServer {
           sha256Expected,
           mode,
           createMissingBrands,
+          brandsToCreate: buildCreationMeta({
+            createMissingBrands,
+            createMissingCategories,
+            brands: [],
+            categories: [],
+          }) as unknown as Prisma.InputJsonValue,
           status: "UPLOADED",
           expiresAt,
         },
