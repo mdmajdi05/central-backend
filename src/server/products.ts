@@ -17,6 +17,18 @@ import { invalidateEntity, readCache, writeCache } from "@/lib/cache";
 
 const PRODUCT_SORT_FIELDS = ["createdAt", "shortDescription"] as const;
 
+export interface PublicProductCategory {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+export interface AdminProductCategory extends PublicProductCategory {
+  status: Status;
+  isPrimary: boolean;
+  sortOrder: number;
+}
+
 export interface PublicProduct {
   id: string;
   partNumber: string;
@@ -34,8 +46,10 @@ export interface PublicProduct {
   condition: string | null;
   stockStatus: string | null;
   manufacturer: string | null;
+  /** Primary category slug, kept for backward compatibility. */
   category: string | null;
   categorySlug: string | null;
+  categories: PublicProductCategory[];
   quantityAvailable: number | null;
   imageUrl: string | null;
   crossReferences: string[];
@@ -48,12 +62,21 @@ export interface PublicProduct {
   updatedAt: string;
 }
 
-export interface AdminProduct extends PublicProduct {
+export interface AdminProduct extends Omit<PublicProduct, "categories"> {
+  categories: AdminProductCategory[];
   brandId: string | null;
+  /** Primary category ID, kept for backward compatibility. */
   categoryId: string | null;
   version: number;
   extra: Record<string, unknown> | null;
 }
+
+type ProductCategoryRow = {
+  categoryId: string;
+  isPrimary: boolean;
+  sortOrder: number;
+  category: { id: string; name: string; slug: string; status: Status };
+};
 
 type ProductRow = {
   id: string;
@@ -78,8 +101,7 @@ type ProductRow = {
   extra: Prisma.JsonValue | null;
   brandId: string | null;
   brand: { name: string; slug: string; status: Status } | null;
-  categoryId: string | null;
-  category: { slug: string; name: string; status: Status } | null;
+  categories: ProductCategoryRow[];
   status: Status;
   version: number;
   createdAt: Date;
@@ -88,12 +110,34 @@ type ProductRow = {
 
 const productInclude = {
   brand: { select: { name: true, slug: true, status: true } },
-  category: { select: { slug: true, name: true, status: true } },
+  categories: {
+    select: {
+      categoryId: true,
+      isPrimary: true,
+      sortOrder: true,
+      category: { select: { id: true, name: true, slug: true, status: true } },
+    },
+    orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
+  },
 } satisfies Prisma.ProductInclude;
+
+function sortCategoryRows(rows: ProductCategoryRow[]): ProductCategoryRow[] {
+  return [...rows].sort((a, b) => {
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+    const byName = a.category.name.localeCompare(b.category.name);
+    if (byName !== 0) return byName;
+    return a.category.id.localeCompare(b.category.id);
+  });
+}
 
 function toPublicProduct(row: ProductRow): PublicProduct {
   const brandActive = row.brand && row.brand.status === "ACTIVE";
-  const categoryActive = row.category && row.category.status === "ACTIVE";
+  const sortedCategories = sortCategoryRows(row.categories);
+  const primaryCategory =
+    sortedCategories.find((c) => c.isPrimary)?.category ?? null;
+  const categoryActive =
+    primaryCategory && primaryCategory.status === "ACTIVE";
   const derived = computeProductDerived(row);
 
   return {
@@ -113,8 +157,15 @@ function toPublicProduct(row: ProductRow): PublicProduct {
     condition: row.condition,
     stockStatus: row.stockStatus,
     manufacturer: brandActive ? row.brand!.name : null,
-    category: categoryActive ? row.category!.slug : null,
-    categorySlug: categoryActive ? row.category!.slug : null,
+    category: categoryActive ? primaryCategory!.slug : null,
+    categorySlug: categoryActive ? primaryCategory!.slug : null,
+    categories: sortedCategories
+      .filter((c) => c.category.status === "ACTIVE")
+      .map((c) => ({
+        id: c.category.id,
+        name: c.category.name,
+        slug: c.category.slug,
+      })),
     quantityAvailable: row.quantityAvailable,
     imageUrl: row.imageUrl,
     crossReferences: row.crossReferences,
@@ -132,13 +183,25 @@ function toPublicProduct(row: ProductRow): PublicProduct {
 }
 
 function toAdminProduct(row: ProductRow): AdminProduct {
+  const sortedCategories = sortCategoryRows(row.categories);
+  const primaryRow = sortedCategories.find((c) => c.isPrimary) ?? null;
+  const publicProduct = toPublicProduct(row);
+
   return {
-    ...toPublicProduct(row),
+    ...publicProduct,
+    categories: sortedCategories.map((c) => ({
+      id: c.category.id,
+      name: c.category.name,
+      slug: c.category.slug,
+      status: c.category.status,
+      isPrimary: c.isPrimary,
+      sortOrder: c.sortOrder,
+    })),
     manufacturer: row.brand?.name ?? null,
-    category: row.category?.slug ?? null,
-    categorySlug: row.category?.slug ?? null,
+    category: primaryRow?.category.slug ?? null,
+    categorySlug: primaryRow?.category.slug ?? null,
     brandId: row.brandId,
-    categoryId: row.categoryId,
+    categoryId: primaryRow?.categoryId ?? null,
     version: row.version,
     extra:
       row.extra && typeof row.extra === "object" && !Array.isArray(row.extra)
@@ -193,9 +256,13 @@ export async function listProducts(params: ListProductsParams): Promise<{
   }
 
   if (params.category) {
-    where.category = {
-      slug: params.category.toLowerCase(),
-      ...(params.publicOnly ? { status: "ACTIVE" } : {}),
+    where.categories = {
+      some: {
+        category: {
+          slug: params.category.toLowerCase(),
+          ...(params.publicOnly ? { status: "ACTIVE" } : {}),
+        },
+      },
     };
   }
   if (params.brand) {
@@ -290,7 +357,8 @@ export async function updateProduct(
   id: string,
   input: ProductPatchInput
 ): Promise<AdminProduct> {
-  const { version, specifications, brandId, categoryId, ...fields } = input;
+  const { version, specifications, brandId, categoryId, categoryIds, ...fields } =
+    input;
 
   const result = await db.$transaction(async (tx) => {
     const existing = await tx.product.findUnique({ where: { id } });
@@ -356,19 +424,41 @@ export async function updateProduct(
       }
     }
 
-    let resolvedCategoryId: string | null | undefined = undefined;
-    if (categoryId !== undefined) {
-      if (categoryId === null) {
-        resolvedCategoryId = null;
-      } else {
-        const cat = await tx.category.findUnique({
-          where: { id: categoryId },
-          select: { id: true },
-        });
-        if (!cat) {
-          throw new AppError(400, "VALIDATION_ERROR", "Invalid categoryId");
-        }
-        resolvedCategoryId = cat.id;
+    if (categoryId !== undefined && categoryIds !== undefined) {
+      throw new AppError(
+        400,
+        "VALIDATION_ERROR",
+        "Provide either categoryId or categoryIds, not both"
+      );
+    }
+
+    let categoryList: string[] | undefined = undefined;
+    if (categoryIds !== undefined) {
+      categoryList = categoryIds;
+    } else if (categoryId !== undefined) {
+      categoryList = categoryId === null ? [] : [categoryId];
+    }
+
+    if (categoryList !== undefined && categoryList.length > 0) {
+      if (new Set(categoryList).size !== categoryList.length) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Duplicate category IDs are not allowed"
+        );
+      }
+      const found = await tx.category.findMany({
+        where: { id: { in: categoryList } },
+        select: { id: true },
+      });
+      if (found.length !== categoryList.length) {
+        const foundIds = new Set(found.map((c) => c.id));
+        const missing = categoryList.filter((id) => !foundIds.has(id));
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          `Unknown category ID(s): ${missing.join(", ")}`
+        );
       }
     }
 
@@ -384,9 +474,6 @@ export async function updateProduct(
         }
         : {}),
       ...(resolvedBrandId !== undefined ? { brandId: resolvedBrandId } : {}),
-      ...(resolvedCategoryId !== undefined
-        ? { categoryId: resolvedCategoryId }
-        : {}),
     };
 
     const updated = await tx.product.updateMany({
@@ -400,6 +487,20 @@ export async function updateProduct(
         "CONFLICT",
         "Record was modified by another request. Please reload and try again."
       );
+    }
+
+    if (categoryList !== undefined) {
+      await tx.productCategory.deleteMany({ where: { productId: id } });
+      if (categoryList.length > 0) {
+        await tx.productCategory.createMany({
+          data: categoryList.map((categoryIdValue, index) => ({
+            productId: id,
+            categoryId: categoryIdValue,
+            isPrimary: index === 0,
+            sortOrder: index,
+          })),
+        });
+      }
     }
 
     const fresh = await tx.product.findUniqueOrThrow({

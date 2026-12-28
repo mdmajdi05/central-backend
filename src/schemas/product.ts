@@ -53,6 +53,24 @@ const nullableSpecificationsSchema = z.preprocess((v) => {
   return v;
 }, specificationsSchema.nullable().optional());
 
+const MAX_PRODUCT_CATEGORIES = 100;
+
+const categoryIdsSchema = z.preprocess((v) => {
+  if (v === undefined) return undefined;
+  if (v === null || v === "") return [];
+  if (!Array.isArray(v)) return v;
+  return v
+    .map((item) => (typeof item === "string" ? item.trim() : item))
+    .filter((item) => !(typeof item === "string" && item.length === 0));
+},
+z
+  .array(z.string().min(1, "Category ID is required"))
+  .max(MAX_PRODUCT_CATEGORIES, `A product can have at most ${MAX_PRODUCT_CATEGORIES} categories`)
+  .refine(
+    (ids) => new Set(ids).size === ids.length,
+    "Duplicate category IDs are not allowed"
+  ).optional());
+
 export const productImportSchema = z.object({
   id: optionalIdSchema,
   partNumber: z.preprocess(
@@ -77,6 +95,7 @@ export const productImportSchema = z.object({
   manufacturer: optionalTextSchema,
   categorySlug: optionalTextSchema,
   category: optionalTextSchema,
+  categories: stringArraySchema,
   quantityAvailable: optionalNonNegInt,
   imageUrl: optionalUrlOrPathSchema,
   crossReferences: stringArraySchema,
@@ -141,6 +160,7 @@ export const productPatchSchema = z
     specifications: nullableSpecificationsSchema,
     brandId: z.preprocess(emptyToNull, z.string().nullable().optional()),
     categoryId: z.preprocess(emptyToNull, z.string().nullable().optional()),
+    categoryIds: categoryIdsSchema,
     status: statusSchema.optional(),
   })
   .strict();
@@ -166,6 +186,7 @@ export const PRODUCT_KNOWN_FIELDS = new Set([
   "manufacturer",
   "categorySlug",
   "category",
+  "categories",
   "quantityAvailable",
   "imageUrl",
   "crossReferences",
@@ -178,6 +199,47 @@ export const PRODUCT_KNOWN_FIELDS = new Set([
   "keywords",
   "aliases",
 ]);
+
+/**
+ * Resolves the ordered category references for an imported product row.
+ * `categories` (array) is the canonical multi-category field, ordered with
+ * the primary category first. Legacy single `categorySlug` / `category` fields
+ * remain supported; if both are supplied they must agree with categories[0].
+ */
+export function resolveProductCategoryRefs(input: {
+  categories?: string[];
+  categorySlug?: string;
+  category?: string;
+}): { refs: string[]; error?: string } {
+  if (
+    input.categorySlug &&
+    input.category &&
+    input.categorySlug !== input.category
+  ) {
+    return {
+      refs: [],
+      error: `categorySlug ("${input.categorySlug}") and category ("${input.category}") differ`,
+    };
+  }
+  const single = input.categorySlug ?? input.category;
+  const list = input.categories ?? [];
+  if (list.length > 0) {
+    if (single && single !== list[0]) {
+      return {
+        refs: [],
+        error: `category ("${single}") conflicts with categories[0] ("${list[0]}")`,
+      };
+    }
+    if (list.length > MAX_PRODUCT_CATEGORIES) {
+      return {
+        refs: [],
+        error: `A product can have at most ${MAX_PRODUCT_CATEGORIES} categories`,
+      };
+    }
+    return { refs: list };
+  }
+  return { refs: single ? [single] : [] };
+}
 
 export function computeProductDerived(p: {
   id: string;

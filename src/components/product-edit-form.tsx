@@ -7,6 +7,25 @@ import { Loader2, ArrowLeft, AlertTriangle, RefreshCw } from "lucide-react";
 import type { AdminProduct } from "@/server/products";
 import type { Status } from "@/generated/prisma/client";
 
+function orderedCategoryIds(
+  categories: Array<{ id: string; isPrimary: boolean; sortOrder: number }>
+): string[] {
+  return [...categories]
+    .sort((a, b) => {
+      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+      return a.sortOrder - b.sortOrder;
+    })
+    .map((c) => c.id);
+}
+
+function sameOrderedIds(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function ProductEditForm({
   initial,
   brands,
@@ -47,7 +66,9 @@ export function ProductEditForm({
       : ""
   );
   const [brandId, setBrandId] = useState(initial.brandId ?? "");
-  const [categoryId, setCategoryId] = useState(initial.categoryId ?? "");
+  const [categoryIds, setCategoryIds] = useState<string[]>(
+    orderedCategoryIds(initial.categories)
+  );
   const [status, setStatus] = useState<Status>(initial.status);
 
   const [saving, setSaving] = useState(false);
@@ -82,7 +103,7 @@ export function ProductEditForm({
         ? JSON.stringify(record.specifications, null, 2)
         : "") ||
     brandId !== (record.brandId ?? "") ||
-    categoryId !== (record.categoryId ?? "") ||
+    !sameOrderedIds(categoryIds, orderedCategoryIds(record.categories)) ||
     status !== record.status;
 
   useEffect(() => {
@@ -152,7 +173,7 @@ export function ProductEditForm({
               .filter(Boolean),
             specifications: parsedSpecs,
             brandId: brandId || null,
-            categoryId: categoryId || null,
+            categoryIds,
             status,
           }),
         }
@@ -206,7 +227,7 @@ export function ProductEditForm({
           : ""
       );
       setBrandId(updated.brandId ?? "");
-      setCategoryId(updated.categoryId ?? "");
+      setCategoryIds(orderedCategoryIds(updated.categories));
       setStatus(updated.status);
       setSavedMsg("Product saved successfully.");
       router.refresh();
@@ -361,24 +382,74 @@ export function ProductEditForm({
             </select>
           </div>
 
-          <div>
-            <label htmlFor="categoryId" className="mb-1 block text-sm font-medium text-slate-700">
-              Category
-            </label>
-            <select
-              id="categoryId"
-              value={categoryId}
-              onChange={(e) => setCategoryId(e.target.value)}
-              className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            >
-              <option value="">None</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.slug})
-                </option>
-              ))}
-            </select>
-          </div>
+          <fieldset className="sm:col-span-2 lg:col-span-3">
+            <legend className="mb-1 block text-sm font-medium text-slate-700">
+              Categories (first selected is primary)
+            </legend>
+            <div className="grid max-h-56 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-slate-300 p-3 sm:grid-cols-2 lg:grid-cols-3">
+              {categories.length === 0 && (
+                <p className="text-xs text-slate-500">No categories available.</p>
+              )}
+              {categories.map((c) => {
+                const checked = categoryIds.includes(c.id);
+                return (
+                  <div
+                    key={c.id}
+                    className="flex items-center gap-2 rounded-md px-1 py-0.5 text-sm"
+                  >
+                    <input
+                      id={`category-${c.id}`}
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setCategoryIds((prev) =>
+                            prev.includes(c.id) ? prev : [...prev, c.id]
+                          );
+                        } else {
+                          setCategoryIds((prev) =>
+                            prev.filter((id) => id !== c.id)
+                          );
+                        }
+                      }}
+                      className="rounded border-slate-300"
+                    />
+                    <label
+                      htmlFor={`category-${c.id}`}
+                      className="min-w-0 flex-1 truncate text-slate-700"
+                      title={`${c.name} (${c.slug})`}
+                    >
+                      {c.name}{" "}
+                      <span className="font-mono text-xs text-slate-400">
+                        ({c.slug})
+                      </span>
+                    </label>
+                    {checked && (
+                      <label className="inline-flex shrink-0 items-center gap-1 text-xs text-slate-500">
+                        <input
+                          type="radio"
+                          name="primaryCategory"
+                          checked={categoryIds[0] === c.id}
+                          onChange={() =>
+                            setCategoryIds((prev) => [
+                              c.id,
+                              ...prev.filter((id) => id !== c.id),
+                            ])
+                          }
+                        />
+                        Primary
+                      </label>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {fieldErrors.categoryIds && (
+              <p className="mt-1 text-xs text-red-600">
+                {fieldErrors.categoryIds}
+              </p>
+            )}
+          </fieldset>
 
           <div>
             <label htmlFor="nsn" className="mb-1 block text-sm font-medium text-slate-700">

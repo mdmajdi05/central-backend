@@ -6,6 +6,7 @@ import {
   computeProductDerived,
   productImportSchema,
   productPatchSchema,
+  resolveProductCategoryRefs,
 } from "@/schemas/product";
 import { bulkActionSchema } from "@/schemas/common";
 
@@ -59,6 +60,78 @@ describe("schemas", () => {
     expect(
       productPatchSchema.safeParse({ version: 1, description: null }).success
     ).toBe(true);
+  });
+
+  it("accepts ordered categoryIds in product PATCH and rejects duplicates", () => {
+    const ok = productPatchSchema.parse({
+      version: 2,
+      categoryIds: ["cat-a", "cat-b"],
+    });
+    expect(ok.categoryIds).toEqual(["cat-a", "cat-b"]);
+
+    expect(
+      productPatchSchema.parse({ version: 2, categoryIds: [] }).categoryIds
+    ).toEqual([]);
+
+    expect(
+      productPatchSchema.safeParse({
+        version: 2,
+        categoryIds: ["cat-a", "cat-a"],
+      }).success
+    ).toBe(false);
+
+    expect(
+      productPatchSchema.safeParse({ version: 2, categoryIds: "cat-a" }).success
+    ).toBe(false);
+
+    // Legacy single categoryId remains accepted.
+    expect(
+      productPatchSchema.parse({ version: 2, categoryId: "cat-a" }).categoryId
+    ).toBe("cat-a");
+    expect(
+      productPatchSchema.parse({ version: 2, categoryId: null }).categoryId
+    ).toBeNull();
+  });
+
+  it("parses multi-category product import fields", () => {
+    const parsed = productImportSchema.parse({
+      partNumber: "hot-8473f",
+      shortDescription: "Turbine blade",
+      categories: ["lm2500", "hot-stock"],
+    });
+    expect(parsed.categories).toEqual(["lm2500", "hot-stock"]);
+
+    const legacy = productImportSchema.parse({
+      partNumber: "hot-8473f",
+      shortDescription: "Turbine blade",
+      categorySlug: "lm2500",
+    });
+    expect(legacy.categories).toBeUndefined();
+  });
+
+  it("resolves legacy and multi-category import references", () => {
+    expect(resolveProductCategoryRefs({ categories: ["a", "b"] })).toEqual({
+      refs: ["a", "b"],
+    });
+    expect(
+      resolveProductCategoryRefs({ categorySlug: "a", category: "a" })
+    ).toEqual({ refs: ["a"] });
+    expect(
+      resolveProductCategoryRefs({ categorySlug: "a", category: "b" }).error
+    ).toMatch(/differ/i);
+    expect(
+      resolveProductCategoryRefs({
+        categories: ["a", "b"],
+        categorySlug: "a",
+      })
+    ).toEqual({ refs: ["a", "b"] });
+    expect(
+      resolveProductCategoryRefs({
+        categories: ["a", "b"],
+        categorySlug: "c",
+      }).error
+    ).toMatch(/conflicts/i);
+    expect(resolveProductCategoryRefs({})).toEqual({ refs: [] });
   });
 
   it("validates bulk action schema for status change and delete", () => {

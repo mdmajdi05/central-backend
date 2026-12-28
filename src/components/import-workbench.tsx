@@ -361,6 +361,10 @@ export function ImportWorkbench() {
                 />
                 Automatically create missing categories referenced by{" "}
                 <code className="rounded bg-slate-100 px-1 text-xs">
+                  categories
+                </code>{" "}
+                /{" "}
+                <code className="rounded bg-slate-100 px-1 text-xs">
                   categorySlug
                 </code>{" "}
                 /{" "}

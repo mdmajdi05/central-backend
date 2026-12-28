@@ -12,6 +12,7 @@ export const ARRAY_FIELDS = new Set([
   "features",
   "clients",
   "industries",
+  "categories",
   "tags",
   "crossReferences",
 ]);
@@ -317,7 +318,7 @@ const TEMPLATES: Record<Entity, Record<string, unknown>[]> = {
       condition: "New",
       stockStatus: "In Stock",
       manufacturer: "General Electric",
-      categorySlug: "lm2500",
+      categories: ["lm2500"],
       quantityAvailable: 7,
       imageUrl: "",
       crossReferences: ["ALT-8473F", "GE-8473F"],
@@ -392,7 +393,7 @@ export function generateTemplateBuffer(
       "2. WARNING: Excel strips leading zeros from numeric cells. Format fsg, fsc, cage, nsn, and partNumber columns as Text before entering values.",
     ],
     [
-      "3. Array columns (features, clients, industries, tags, crossReferences) use '|' as the separator.",
+      "3. Array columns (features, clients, industries, categories, tags, crossReferences) use '|' as the separator.",
     ],
     [
       '4. specifications column must be a valid JSON object as text (e.g. {"Material":"Steel"}).',

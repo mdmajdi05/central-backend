@@ -93,16 +93,25 @@ async function tryPgDump(databaseUrl: string): Promise<string | null> {
 }
 
 async function buildPureSqlDump(): Promise<string> {
-  const [brands, categories, categoryIndustries, products, importJobs] =
-    await Promise.all([
-      db.brand.findMany({ orderBy: { createdAt: "asc" } }),
-      db.category.findMany({ orderBy: { createdAt: "asc" } }),
-      db.$queryRaw<Array<{ A: string; B: string }>>`
-        SELECT "A", "B" FROM "_CategoryIndustries"
-      `,
-      db.product.findMany({ orderBy: { createdAt: "asc" } }),
-      db.importJob.findMany({ orderBy: { createdAt: "asc" } }),
-    ]);
+  const [
+    brands,
+    categories,
+    categoryIndustries,
+    products,
+    productCategories,
+    importJobs,
+  ] = await Promise.all([
+    db.brand.findMany({ orderBy: { createdAt: "asc" } }),
+    db.category.findMany({ orderBy: { createdAt: "asc" } }),
+    db.$queryRaw<Array<{ A: string; B: string }>>`
+      SELECT "A", "B" FROM "_CategoryIndustries"
+    `,
+    db.product.findMany({ orderBy: { createdAt: "asc" } }),
+    db.productCategory.findMany({
+      orderBy: [{ productId: "asc" }, { categoryId: "asc" }],
+    }),
+    db.importJob.findMany({ orderBy: { createdAt: "asc" } }),
+  ]);
 
   const chunks: string[] = [
     `-- Catalog Admin SQL Backup`,
@@ -179,13 +188,17 @@ async function buildPureSqlDump(): Promise<string> {
         "specifications",
         "extra",
         "brandId",
-        "categoryId",
         "status",
         "version",
         "createdAt",
         "updatedAt",
       ],
       products as unknown as Record<string, unknown>[]
+    ),
+    formatTableInserts(
+      "ProductCategory",
+      ["productId", "categoryId", "isPrimary", "sortOrder", "createdAt"],
+      productCategories as unknown as Record<string, unknown>[]
     ),
     formatTableInserts(
       "ImportJob",

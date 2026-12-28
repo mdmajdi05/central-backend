@@ -54,12 +54,12 @@ export default async function CategoriesPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <a
+          <Link
             href="/api/admin/categories/export"
             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
           >
             Export .js
-          </a>
+          </Link>
           <Link
             href="/import"
             className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"

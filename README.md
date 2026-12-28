@@ -405,7 +405,8 @@ Essential: `partNumber`, `shortDescription`.
 | `id`, `partNumber`, `shortDescription`, `displayTitle`, `description` | Stored. `partNumber` in upper case. Output `displayTitle` falls back to `shortDescription` |
 | `nsn`, `cage`, `fsg`, `fsc`, `type`, `typeSlug`, `condition`, `stockStatus` | Stored as text |
 | `manufacturer` | Brand reference |
-| `categorySlug`, `category` | Same meaning. A row error if both exist and differ |
+| `categories` | Ordered array of category references (slug, ID or exact name). The first entry is the primary category. A product may belong to multiple categories |
+| `categorySlug`, `category` | Legacy single-category fields; same meaning. Still supported. A row error if both exist and differ, or if either conflicts with `categories[0]` |
 | `quantityAvailable` | Integer, 0 or more |
 | `unitPrice`, `currency` | Decimal with at most 2 places; ISO 4217 code, default `DEFAULT_CURRENCY` |
 | `datasheetUrl`, `imageUrl` | Path or URL |
@@ -529,6 +530,10 @@ Product responses use the same field names as `Products.json`, so the consuming 
       "manufacturer": "Various",
       "category": "hot-stock",
       "categorySlug": "hot-stock",
+      "categories": [
+        { "id": "cat-hot-stock", "name": "Hot Stock", "slug": "hot-stock" },
+        { "id": "cat-lm2500", "name": "LM2500 Gas Turbine Parts", "slug": "lm2500" }
+      ],
       "quantityAvailable": 7,
       "unitPrice": 34778,
       "currency": "USD",
@@ -539,7 +544,7 @@ Product responses use the same field names as `Products.json`, so the consuming 
 }
 ```
 
-The example is shortened. Responses include all public fields. If a brand or category is not `ACTIVE`, return `null` for it. When a brand name or category slug changes, update `updatedAt` on its products so that sync picks them up.
+The example is shortened. Responses include all public fields. `category` / `categorySlug` are the primary category for backward compatibility, while `categories` lists all linked `ACTIVE` categories (primary first). If a brand or the primary category is not `ACTIVE`, return `null` for it. A product may belong to multiple categories, and one brand may have multiple categories. When a brand name or category name/slug changes, update `updatedAt` on its products so that sync picks them up. `?category=` matches any linked category.
 
 **Sync endpoint:** `?cursor=<opaque>&limit=100`
 - Keyset pagination ordered by (`updatedAt`, `id`). Omit `cursor` to start from the beginning.

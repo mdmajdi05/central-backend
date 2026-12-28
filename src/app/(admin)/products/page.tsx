@@ -41,7 +41,11 @@ export default async function ProductsPage({
       partNumber: p.partNumber,
       shortDescription: p.shortDescription,
       manufacturer: p.manufacturer ?? "—",
-      categorySlug: p.categorySlug ?? "—",
+      categories:
+        p.categories
+          .filter((c) => c.status === "ACTIVE")
+          .map((c) => c.slug)
+          .join(", ") || "—",
     },
   }));
 
@@ -75,7 +79,7 @@ export default async function ProductsPage({
             { key: "partNumber", label: "Part Number", mono: true },
             { key: "shortDescription", label: "Description" },
             { key: "manufacturer", label: "Brand" },
-            { key: "categorySlug", label: "Category", mono: true },
+            { key: "categories", label: "Categories", mono: true },
           ]}
           rows={rows}
           emptyMessage="No products found matching your criteria."

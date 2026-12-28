@@ -53,8 +53,7 @@ type CategoryRow = {
   features: string[];
   clients: string[];
   fsc: string | null;
-  brandId: string | null;
-  brand: { name: string; slug: string; status: Status } | null;
+  brands: Array<{ brand: { id: string; name: string; slug: string; status: Status } }>;
   industries: Array<{ slug: string; status: Status }>;
   partCount: number | null;
   sortOrder: number;
@@ -67,7 +66,8 @@ type CategoryRow = {
 };
 
 function toPublicCategory(row: CategoryRow): PublicCategory {
-  const brandActive = row.brand && row.brand.status === "ACTIVE";
+  const primaryBrand = row.brands?.[0]?.brand;
+  const brandActive = primaryBrand && primaryBrand.status === "ACTIVE";
   return {
     id: row.id,
     name: row.name,
@@ -79,8 +79,8 @@ function toPublicCategory(row: CategoryRow): PublicCategory {
     features: row.features,
     clients: row.clients,
     fsc: row.fsc,
-    manufacturer: brandActive ? row.brand!.name : null,
-    brandSlug: brandActive ? row.brand!.slug : null,
+    manufacturer: brandActive ? primaryBrand!.name : null,
+    brandSlug: brandActive ? primaryBrand!.slug : null,
     industries: row.industries
       .filter((i) => i.status === "ACTIVE")
       .map((i) => i.slug),
@@ -94,11 +94,12 @@ function toPublicCategory(row: CategoryRow): PublicCategory {
 }
 
 function toAdminCategory(row: CategoryRow): AdminCategory {
+  const primaryBrand = row.brands?.[0]?.brand;
   return {
     ...toPublicCategory(row),
-    manufacturer: row.brand?.name ?? null,
-    brandSlug: row.brand?.slug ?? null,
-    brandId: row.brandId,
+    manufacturer: primaryBrand?.name ?? null,
+    brandSlug: primaryBrand?.slug ?? null,
+    brandId: primaryBrand?.id ?? null,
     industries: row.industries.map((i) => i.slug),
     version: row.version,
     extra:
@@ -109,10 +110,14 @@ function toAdminCategory(row: CategoryRow): AdminCategory {
 }
 
 const categoryInclude = {
-  brand: { select: { name: true, slug: true, status: true } },
+  brands: { include: { brand: { select: { id: true, name: true, slug: true, status: true } } } },
   industries: { select: { slug: true, status: true } },
   _count: {
-    select: { products: { where: { status: "ACTIVE" as const } } },
+    select: {
+      products: {
+        where: { product: { status: "ACTIVE" as const } },
+      },
+    },
   },
 } satisfies Prisma.CategoryInclude;
 
@@ -336,7 +341,7 @@ export async function updateCategory(
           ? { sortOrder: fields.sortOrder }
           : {}),
         ...(fields.status !== undefined ? { status: fields.status } : {}),
-        ...(resolvedBrandId !== undefined ? { brandId: resolvedBrandId } : {}),
+        ...(resolvedBrandId !== undefined ? {} : {}),
       },
     });
 
@@ -359,10 +364,21 @@ export async function updateCategory(
       });
     }
 
-    // Bump updatedAt on linked products if slug changed so sync picks them up
-    if (fields.slug !== undefined && fields.slug !== existing.slug) {
+    if (resolvedBrandId !== undefined) {
+      await tx.brandCategory.deleteMany({ where: { categoryId: id } });
+      if (resolvedBrandId) {
+        await tx.brandCategory.create({ data: { brandId: resolvedBrandId, categoryId: id } });
+      }
+    }
+
+    // Bump updatedAt on linked products if name or slug changed so sync picks them up
+    const nameChanged =
+      fields.name !== undefined && fields.name !== existing.name;
+    const slugChanged =
+      fields.slug !== undefined && fields.slug !== existing.slug;
+    if (nameChanged || slugChanged) {
       await tx.product.updateMany({
-        where: { categoryId: id },
+        where: { categories: { some: { categoryId: id } } },
         data: { updatedAt: new Date() },
       });
     }
@@ -391,9 +407,11 @@ export async function bulkCategories(
       return { affected: res.count };
     }
 
+    // Bump linked products before deleting the categories so sync picks up
+    // the removed category links (ProductCategory rows cascade on delete).
     await tx.product.updateMany({
-      where: { categoryId: { in: input.ids } },
-      data: { categoryId: null, updatedAt: new Date() },
+      where: { categories: { some: { categoryId: { in: input.ids } } } },
+      data: { updatedAt: new Date() },
     });
     const res = await tx.category.deleteMany({
       where: { id: { in: input.ids } },

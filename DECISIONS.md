@@ -21,3 +21,12 @@ Record of ambiguities resolved and adjustments made while building Catalog Admin
 ## 5. TypeScript & ESLint configuration
 - `tsconfig.json` excludes `src/generated` and enables `strict: true` and `noUncheckedIndexedAccess: true`.
 - `eslint.config.mjs` uses ESLint 9 flat config with `eslint-config-next/core-web-vitals` and `eslint-config-next/typescript` (no `next lint` in Next.js 16).
+
+## 6. Products belong to multiple categories
+- `Product` ↔ `Category` is many-to-many via `ProductCategory`, with `isPrimary`, `sortOrder`, and a partial unique index guaranteeing at most one primary category per product.
+- Migration backfills existing `Product.categoryId` values as primary links, then drops the old column.
+- Public API stays backward compatible: `category` / `categorySlug` return the primary ACTIVE category, and the new `categories` array lists all ACTIVE linked categories (primary first). Admin API additionally exposes per-link status/`isPrimary`/`sortOrder` and `categoryId` (primary).
+- Admin PATCH accepts `categoryIds` (ordered, first is primary). Legacy `categoryId` is still accepted (sets/clears the full list to that single category) but cannot be combined with `categoryIds`.
+- Product import accepts `categories` (ordered array; pipe-separated in tabular formats) alongside legacy `categorySlug` / `category`; blank/missing values never erase stored category links on upsert.
+- Category rename (name or slug) and deletion bump `updatedAt` on all linked products so `/api/v1/products/changes` sync picks up the change.
+- Brand ↔ Category remains one-to-many (`Category.brandId`); a brand can have many categories.

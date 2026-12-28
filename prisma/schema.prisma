@@ -72,8 +72,8 @@ model Brand {
   version     Int        @default(1)
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
-  products    Product[]
-  categories  Category[]
+  products     Product[]
+  categories   BrandCategory[]
 
   @@index([status, createdAt, id])
   @@index([updatedAt, id])
@@ -90,13 +90,12 @@ model Category {
   features        String[]   @default([])
   clients         String[]   @default([])
   fsc             String?
-  brandId         String?
-  brand           Brand?     @relation(fields: [brandId], references: [id], onDelete: SetNull)
   partCount       Int?
+  brands          BrandCategory[]
   sortOrder       Int        @default(0)
   industries      Category[] @relation("CategoryIndustries")
   industryOf      Category[] @relation("CategoryIndustries")
-  products        Product[]
+  products        ProductCategory[]
   extra           Json?
   status          Status     @default(ACTIVE)
   version         Int        @default(1)
@@ -130,8 +129,7 @@ model Product {
   extra             Json?
   brandId           String?
   brand             Brand?    @relation(fields: [brandId], references: [id], onDelete: SetNull)
-  categoryId        String?
-  category          Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  categories        ProductCategory[]
   status            Status    @default(ACTIVE)
   version           Int       @default(1)
   createdAt         DateTime  @default(now())
@@ -143,9 +141,35 @@ model Product {
   @@index([fsc])
   @@index([typeSlug])
   @@index([brandId])
-  @@index([categoryId])
   @@index([status, createdAt, id])
   @@index([updatedAt, id])
+}
+
+model ProductCategory {
+  productId  String
+  categoryId String
+  isPrimary  Boolean  @default(false)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([productId, categoryId])
+  @@index([categoryId, productId])
+  @@index([productId, isPrimary, sortOrder])
+}
+
+model BrandCategory {
+  brandId    String
+  categoryId String
+  createdAt  DateTime @default(now())
+
+  brand    Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([brandId, categoryId])
+  @@index([categoryId, brandId])
 }
 
 model ImportJob {

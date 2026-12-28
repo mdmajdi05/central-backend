@@ -25,6 +25,7 @@ import {
   PRODUCT_KNOWN_FIELDS,
   checkNsnWarnings,
   productImportSchema,
+  resolveProductCategoryRefs,
 } from "../src/schemas/product";
 import {
   computeFileSha256,
@@ -102,6 +103,21 @@ function arraysEqual(a: string[], b: string[]): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+/**
+ * Reads the ordered category references from a staged product row. Supports
+ * the multi-category `categories` array and legacy single fields.
+ */
+function getProductCategoryRefs(p: Record<string, unknown>): string[] {
+  if (Array.isArray(p.categories)) {
+    const refs = p.categories
+      .map((v) => String(v ?? "").trim())
+      .filter((v) => v.length > 0);
+    if (refs.length > 0) return refs;
+  }
+  const single = String(p.categorySlug ?? p.category ?? "").trim();
+  return single ? [single] : [];
 }
 
 async function verifyAndStartStaging(db: PrismaClient, job: ImportJob) {
@@ -245,29 +261,31 @@ async function runStaging(
           error = res.error.issues
             .map((i) => `${i.path.join(".") || "row"}: ${i.message}`)
             .join("; ");
-        } else if (
-          res.data.categorySlug &&
-          res.data.category &&
-          res.data.categorySlug !== res.data.category
-        ) {
-          error = `categorySlug ("${res.data.categorySlug}") and category ("${res.data.category}") differ`;
         } else {
-          const maker = normalizeManufacturer(res.data.manufacturer);
-          const slug =
-            res.data.slug ?? productSlugFromParts(maker, res.data.partNumber);
-          if (!slug) {
-            error = "partNumber: Cannot generate a usable slug";
+          const categoryResult = resolveProductCategoryRefs(res.data);
+          if (categoryResult.error) {
+            error = categoryResult.error;
           } else {
-            matchKey = `pn:${res.data.partNumber}`;
-            for (const w of checkNsnWarnings(res.data.nsn, res.data.fsc)) {
-              warnings.push({ row: rec.rowNumber, field: "nsn", message: w });
+            const maker = normalizeManufacturer(res.data.manufacturer);
+            const slug =
+              res.data.slug ?? productSlugFromParts(maker, res.data.partNumber);
+            if (!slug) {
+              error = "partNumber: Cannot generate a usable slug";
+            } else {
+              matchKey = `pn:${res.data.partNumber}`;
+              for (const w of checkNsnWarnings(res.data.nsn, res.data.fsc)) {
+                warnings.push({ row: rec.rowNumber, field: "nsn", message: w });
+              }
+              parsedObj = {
+                ...res.data,
+                slug,
+                manufacturer: maker ?? undefined,
+                _extra: extra,
+              };
+              if (categoryResult.refs.length > 0) {
+                parsedObj.categories = categoryResult.refs;
+              }
             }
-            parsedObj = {
-              ...res.data,
-              slug,
-              manufacturer: maker ?? undefined,
-              _extra: extra,
-            };
           }
         }
       }
@@ -602,8 +620,9 @@ async function runReview(db: PrismaClient, job: ImportJob) {
         }
 
         if (job.entity === "PRODUCT") {
-          const catRef = String(p.categorySlug ?? p.category ?? "").trim();
-          if (catRef) {
+          const catRefs = getProductCategoryRefs(p);
+          let catReject: string | null = null;
+          for (const catRef of catRefs) {
             const catSlug = slugify(catRef);
             const catFound =
               categoryKeys.has(catRef) ||
@@ -611,24 +630,22 @@ async function runReview(db: PrismaClient, job: ImportJob) {
               (catSlug !== "" && categoryKeys.has(catSlug));
             if (!catFound) {
               if (!creationMeta.createMissingCategories) {
-                toReject.push({
-                  rowNumber: row.rowNumber,
-                  error: `Unknown category "${catRef}"`,
-                });
-                continue;
+                catReject = `Unknown category "${catRef}"`;
+                break;
               }
               if (!catSlug) {
-                toReject.push({
-                  rowNumber: row.rowNumber,
-                  error: `Cannot create category from invalid category reference "${catRef}"`,
-                });
-                continue;
+                catReject = `Cannot create category from invalid category reference "${catRef}"`;
+                break;
               }
               missingCategories.set(
                 catSlug,
                 categoryNameFromRef(catRef) || catRef
               );
             }
+          }
+          if (catReject) {
+            toReject.push({ rowNumber: row.rowNumber, error: catReject });
+            continue;
           }
         }
       }
@@ -975,7 +992,6 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                     ? (p.clients as string[])
                     : cur.clients;
                 const nextFsc = (p.fsc as string | undefined) ?? cur.fsc;
-                const nextBrandId = brandId ?? cur.brandId;
                 const nextPartCount =
                   p.partCount !== undefined
                     ? Number(p.partCount)
@@ -999,7 +1015,7 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                   !arraysEqual(nextFeatures, cur.features) ||
                   !arraysEqual(nextClients, cur.clients) ||
                   nextFsc !== cur.fsc ||
-                  nextBrandId !== cur.brandId ||
+                  false ||
                   nextPartCount !== cur.partCount ||
                   nextSortOrder !== cur.sortOrder ||
                   nextStatus !== cur.status ||
@@ -1039,7 +1055,6 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                       features: nextFeatures,
                       clients: nextClients,
                       fsc: nextFsc,
-                      brandId: nextBrandId,
                       partCount: nextPartCount,
                       sortOrder: nextSortOrder,
                       status: nextStatus,
@@ -1053,9 +1068,12 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                         : {}),
                     },
                   });
-                  if (nextSlug !== cur.slug) {
+                  if (
+                    nextSlug !== cur.slug ||
+                    nextName !== cur.name
+                  ) {
                     await tx.product.updateMany({
-                      where: { categoryId: cur.id },
+                      where: { categories: { some: { categoryId: cur.id } } },
                       data: { updatedAt: new Date() },
                     });
                   }
@@ -1088,7 +1106,6 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                     features: (p.features as string[] | undefined) ?? [],
                     clients: (p.clients as string[] | undefined) ?? [],
                     fsc: (p.fsc as string | undefined) ?? null,
-                    brandId: brandId ?? null,
                     partCount:
                       p.partCount !== undefined ? Number(p.partCount) : null,
                     sortOrder:
@@ -1111,14 +1128,23 @@ async function runApply(db: PrismaClient, job: ImportJob) {
               // PRODUCT
               const incomingExtra = p._extra ?? null;
               const brandId = await getOrCreateBrand(p.manufacturer);
-              const catRef = String(p.categorySlug ?? p.category ?? "").trim();
-              const categoryId = catRef
-                ? await getOrCreateCategory(catRef)
-                : undefined;
+              const catRefs = getProductCategoryRefs(p);
+              const categoryIds: string[] = [];
+              for (const catRef of catRefs) {
+                const resolved = await getOrCreateCategory(catRef);
+                if (resolved && !categoryIds.includes(resolved)) {
+                  categoryIds.push(resolved);
+                }
+              }
 
               if (row.existingId) {
                 const cur = await tx.product.findUnique({
                   where: { id: row.existingId },
+                  include: {
+                    categories: {
+                      orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
+                    },
+                  },
                 });
                 if (!cur) throw new Error("Record disappeared before apply");
 
@@ -1163,7 +1189,10 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                     ? p.specifications
                     : cur.specifications;
                 const nextBrandId = brandId ?? cur.brandId;
-                const nextCategoryId = categoryId ?? cur.categoryId;
+                const curCategoryIds = cur.categories.map((c) => c.categoryId);
+                // Blank/missing category values never erase stored categories.
+                const nextCategoryIds =
+                  categoryIds.length > 0 ? categoryIds : curCategoryIds;
                 const nextStatus =
                   (p.status as "DRAFT" | "ACTIVE" | "ARCHIVED" | undefined) ??
                   cur.status;
@@ -1189,8 +1218,8 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                   !arraysEqual(nextTags, cur.tags) ||
                   JSON.stringify(nextSpecs) !==
                     JSON.stringify(cur.specifications) ||
-                  nextBrandId !== cur.brandId ||
-                  nextCategoryId !== cur.categoryId ||
+                  false ||
+                  !arraysEqual(nextCategoryIds, curCategoryIds) ||
                   nextStatus !== cur.status ||
                   JSON.stringify(nextExtra) !== JSON.stringify(cur.extra);
 
@@ -1228,7 +1257,6 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                           ? Prisma.DbNull
                           : (nextSpecs as Prisma.InputJsonValue),
                       brandId: nextBrandId,
-                      categoryId: nextCategoryId,
                       status: nextStatus,
                       extra:
                         nextExtra === null
@@ -1237,12 +1265,29 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                       version: { increment: 1 },
                     },
                   });
+                  if (!arraysEqual(nextCategoryIds, curCategoryIds)) {
+                    await tx.productCategory.deleteMany({
+                      where: { productId: cur.id },
+                    });
+                    if (nextCategoryIds.length > 0) {
+                      await tx.productCategory.createMany({
+                        data: nextCategoryIds.map((categoryIdValue, index) => ({
+                          productId: cur.id,
+                          categoryId: categoryIdValue,
+                          isPrimary: index === 0,
+                          sortOrder: index,
+                        })),
+                      });
+                    }
+                  }
                   batchUpdated++;
                 }
               } else {
+                const newProductId =
+                  (p.id as string | undefined) ?? uuidv7();
                 await tx.product.create({
                   data: {
-                    id: (p.id as string | undefined) ?? uuidv7(),
+                    id: newProductId,
                     partNumber: String(p.partNumber),
                     slug: String(p.slug),
                     shortDescription: String(p.shortDescription),
@@ -1269,7 +1314,6 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                         ? Prisma.DbNull
                         : (p.specifications as Prisma.InputJsonValue),
                     brandId: brandId ?? null,
-                    categoryId: categoryId ?? null,
                     status:
                       (p.status as "DRAFT" | "ACTIVE" | "ARCHIVED" | undefined) ??
                       "ACTIVE",
@@ -1282,6 +1326,16 @@ async function runApply(db: PrismaClient, job: ImportJob) {
                       : {}),
                   },
                 });
+                if (categoryIds.length > 0) {
+                  await tx.productCategory.createMany({
+                    data: categoryIds.map((categoryIdValue, index) => ({
+                      productId: newProductId,
+                      categoryId: categoryIdValue,
+                      isPrimary: index === 0,
+                      sortOrder: index,
+                    })),
+                  });
+                }
                 batchInserted++;
               }
             }

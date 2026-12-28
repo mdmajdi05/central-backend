@@ -288,9 +288,8 @@ export async function bulkBrands(input: BulkActionInput): Promise<{ affected: nu
       where: { brandId: { in: input.ids } },
       data: { brandId: null, updatedAt: new Date() },
     });
-    await tx.category.updateMany({
+    await tx.brandCategory.deleteMany({
       where: { brandId: { in: input.ids } },
-      data: { brandId: null, updatedAt: new Date() },
     });
     const res = await tx.brand.deleteMany({
       where: { id: { in: input.ids } },

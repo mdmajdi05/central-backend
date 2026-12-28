@@ -90,6 +90,7 @@ describe("import parser and templates", () => {
       }
       expect(csvRows.length).toBe(1);
       expect(csvRows[0]?.data?.crossReferences).toEqual(["ALT-8473F", "GE-8473F"]);
+      expect(csvRows[0]?.data?.categories).toEqual(["lm2500"]);
 
       const jsonTpl = generateTemplateBuffer("PRODUCT", "json");
       const jsonPath = path.join(tmpDir, jsonTpl.fileName);
@@ -111,6 +112,7 @@ describe("import parser and templates", () => {
     const first = parsed.rows[0]!.data;
     expect(first.crossReferences).toEqual(["ALT-8473F", "GE-8473F"]);
     expect(first.tags).toEqual(["turbine", "blade", "lm2500"]);
+    expect(first.categories).toEqual(["lm2500"]);
     expect(first.specifications).toEqual({
       Material: "Nickel Superalloy",
       Stage: "1st",
