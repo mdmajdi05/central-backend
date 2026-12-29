@@ -108,7 +108,7 @@ model Category {
 
 model Product {
   id                String    @id @default(uuid(7))
-  partNumber        String    @unique
+  partNumber        String
   slug              String    @unique
   shortDescription  String
   displayTitle      String?
@@ -135,6 +135,7 @@ model Product {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
+  @@unique([partNumber, brandId])
   @@index([partNumber])
   @@index([nsn])
   @@index([cage])

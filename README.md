@@ -268,6 +268,7 @@ model Product {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
+  @@unique([partNumber, brandId])
   @@index([partNumber])
   @@index([nsn])
   @@index([cage])
@@ -422,7 +423,7 @@ Derived on output:
 - `keywords` = `tags` joined by spaces
 - `aliases` = `[nsn, cage, id]` without empty values
 
-The same part number may exist under different brands. The unique key is `slug`.
+The same part number may exist under different brands (manufacturers), but `(partNumber, manufacturer)` must be unique. `slug` is also unique.
 
 NSN: the usual form is `NNNN-NN-NNN-NNNN`. Warn, do not reject, on another form or when its first four digits differ from `fsc`.
 
@@ -610,7 +611,7 @@ curl -H "Authorization: Bearer $CATALOG_TOKEN" \
 
 **Matching and modes**
 
-A row matches an existing record by `id` if it has one. Otherwise by `slug` (brands, products) or `(kind, slug)` (categories). A new `id` whose slug is already taken is a row error.
+A row matches an existing record by `id` if it has one. Otherwise products match by `(partNumber, manufacturer)`, brands by `slug`, and categories by `(kind, slug)`. A new `id` whose unique key is already taken is a row error.
 
 - `create` (default): an existing match is a row error.
 - `upsert`: an existing match is updated. **Blank or missing values never erase stored data.**

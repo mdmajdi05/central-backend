@@ -272,7 +272,8 @@ async function runStaging(
             if (!slug) {
               error = "partNumber: Cannot generate a usable slug";
             } else {
-              matchKey = `pn:${res.data.partNumber}`;
+              const makerKey = maker ? (slugify(maker) || maker.toLowerCase()) : "";
+              matchKey = `pn:${res.data.partNumber}|m:${makerKey}`;
               for (const w of checkNsnWarnings(res.data.nsn, res.data.fsc)) {
                 warnings.push({ row: rec.rowNumber, field: "nsn", message: w });
               }
@@ -280,6 +281,7 @@ async function runStaging(
                 ...res.data,
                 slug,
                 manufacturer: maker ?? undefined,
+                _brandSlug: maker ? slugify(maker) : undefined,
                 _extra: extra,
               };
               if (categoryResult.refs.length > 0) {
@@ -354,7 +356,7 @@ async function runReview(db: PrismaClient, job: ImportJob) {
   `;
 
   // 2. Set-based duplicate detection inside the file:
-  //    - PRODUCT: unique by partNumber (matchKey)
+  //    - PRODUCT: unique by partNumber + manufacturer (matchKey)
   //    - BRAND / CATEGORY: unique by slug (matchKey) AND case-insensitive name
   if (job.entity === "PRODUCT") {
     await db.$executeRaw`
@@ -365,7 +367,7 @@ async function runReview(db: PrismaClient, job: ImportJob) {
         WHERE "jobId" = ${job.id} AND error IS NULL AND "matchKey" IS NOT NULL
       )
       UPDATE import_staging s
-      SET error = 'Duplicate partNumber within import file',
+      SET error = 'Duplicate partNumber and manufacturer within import file',
           action = 'reject'
       FROM dupes d
       WHERE s."jobId" = ${job.id}
@@ -455,22 +457,48 @@ async function runReview(db: PrismaClient, job: ImportJob) {
         : "Product";
 
   if (job.entity === "PRODUCT") {
-    // Products match by explicit id or unique partNumber
+    // Products match by explicit id first
     await db.$executeRaw`
       UPDATE import_staging s
       SET "existingId" = t.id
       FROM "Product" t
       WHERE s."jobId" = ${job.id}
         AND s.error IS NULL
+        AND s.parsed->>'id' IS NOT NULL
+        AND t.id = s.parsed->>'id'
+    `;
+
+    // Otherwise match by the unique key: partNumber + manufacturer (brand)
+    await db.$executeRaw`
+      UPDATE import_staging s
+      SET "existingId" = t.id
+      FROM "Product" t
+      WHERE s."jobId" = ${job.id}
+        AND s.error IS NULL
+        AND s."existingId" IS NULL
+        AND s.parsed->>'partNumber' IS NOT NULL
+        AND t."partNumber" = s.parsed->>'partNumber'
         AND (
-          (s.parsed->>'id' IS NOT NULL AND t.id = s.parsed->>'id')
-          OR (s.parsed->>'partNumber' IS NOT NULL AND t."partNumber" = s.parsed->>'partNumber')
+          (s.parsed->>'manufacturer' IS NULL AND t."brandId" IS NULL)
+          OR (
+            s.parsed->>'manufacturer' IS NOT NULL
+            AND t."brandId" IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM "Brand" b
+              WHERE b.id = t."brandId"
+                AND (
+                  b.slug = s.parsed->>'_brandSlug'
+                  OR LOWER(b.name) = LOWER(s.parsed->>'manufacturer')
+                )
+            )
+          )
         )
     `;
 
     await db.$executeRaw`
       UPDATE import_staging s
-      SET error = 'Part number is already taken by another product',
+      SET error = 'Part number is already taken by another product for this manufacturer',
           action = 'reject'
       FROM "Product" t
       WHERE s."jobId" = ${job.id}
@@ -478,6 +506,33 @@ async function runReview(db: PrismaClient, job: ImportJob) {
         AND s."existingId" IS NOT NULL
         AND s.parsed->>'partNumber' = t."partNumber"
         AND t.id <> s."existingId"
+        AND (
+          (
+            s.parsed->>'manufacturer' IS NULL
+            AND (
+              t."brandId" IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM "Product" cur
+                WHERE cur.id = s."existingId"
+                  AND cur."brandId" = t."brandId"
+              )
+            )
+          )
+          OR (
+            s.parsed->>'manufacturer' IS NOT NULL
+            AND t."brandId" IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM "Brand" b
+              WHERE b.id = t."brandId"
+                AND (
+                  b.slug = s.parsed->>'_brandSlug'
+                  OR LOWER(b.name) = LOWER(s.parsed->>'manufacturer')
+                )
+            )
+          )
+        )
     `;
 
     await db.$executeRaw`

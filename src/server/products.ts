@@ -374,26 +374,6 @@ export async function updateProduct(
       );
     }
 
-    if (
-      fields.partNumber !== undefined &&
-      fields.partNumber !== existing.partNumber
-    ) {
-      const pnClash = await tx.product.findFirst({
-        where: {
-          partNumber: fields.partNumber,
-          id: { not: id },
-        },
-        select: { id: true },
-      });
-      if (pnClash) {
-        throw new AppError(
-          409,
-          "CONFLICT",
-          `A product with part number "${fields.partNumber}" already exists`
-        );
-      }
-    }
-
     if (fields.slug !== undefined && fields.slug !== existing.slug) {
       const clash = await tx.product.findUnique({
         where: { slug: fields.slug },
@@ -421,6 +401,33 @@ export async function updateProduct(
           throw new AppError(400, "VALIDATION_ERROR", "Invalid brandId");
         }
         resolvedBrandId = brand.id;
+      }
+    }
+
+    const nextPartNumber = fields.partNumber ?? existing.partNumber;
+    const nextBrandId =
+      resolvedBrandId !== undefined ? resolvedBrandId : existing.brandId;
+
+    if (
+      nextPartNumber !== existing.partNumber ||
+      nextBrandId !== existing.brandId
+    ) {
+      const pnClash = await tx.product.findFirst({
+        where: {
+          partNumber: nextPartNumber,
+          brandId: nextBrandId,
+          id: { not: id },
+        },
+        select: { id: true },
+      });
+      if (pnClash) {
+        throw new AppError(
+          409,
+          "CONFLICT",
+          nextBrandId === null
+            ? `A product with part number "${nextPartNumber}" and no manufacturer already exists`
+            : `A product with part number "${nextPartNumber}" already exists for this manufacturer`
+        );
       }
     }
 

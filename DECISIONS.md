@@ -30,3 +30,8 @@ Record of ambiguities resolved and adjustments made while building Catalog Admin
 - Product import accepts `categories` (ordered array; pipe-separated in tabular formats) alongside legacy `categorySlug` / `category`; blank/missing values never erase stored category links on upsert.
 - Category rename (name or slug) and deletion bump `updatedAt` on all linked products so `/api/v1/products/changes` sync picks up the change.
 - Brand ↔ Category remains one-to-many (`Category.brandId`); a brand can have many categories.
+
+## 7. Product uniqueness
+- A product is unique by `(partNumber, brandId)` (part number + manufacturer) rather than `partNumber` alone, so the same part number may exist under different manufacturers.
+- The database enforces this with a unique index using `NULLS NOT DISTINCT`, so products without a manufacturer also cannot share a part number.
+- Import matching, within-file duplicate detection, and admin `PATCH` conflict checks use the same `(partNumber, manufacturer/brand)` key.
