@@ -13,7 +13,8 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "create-admin": "tsx scripts/create-admin.ts",
-    "import-worker": "tsx scripts/import-worker.ts"
+    "import-worker": "tsx scripts/import-worker.ts",
+    "cleanup-uploads": "tsx scripts/cleanup-orphan-uploads.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "7.0.27",
